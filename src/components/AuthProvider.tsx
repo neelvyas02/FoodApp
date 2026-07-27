@@ -1,88 +1,98 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
-import type { Session, User } from "@supabase/supabase-js";
-import { supabase } from "@/lib/supabase";
+
+export interface User {
+  id: string;
+  email: string;
+  full_name?: string;
+}
 
 interface AuthContextType {
-    session: Session | null;
-    user: User | null;
-    isLoading: boolean;
-    signOut: () => Promise<void>;
+  token: string | null;
+  user: User | null;
+  isLoading: boolean;
+  signIn: (token: string, user: User) => void;
+  signOut: () => void;
 }
 
 const AuthContext = createContext<AuthContextType>({
-    session: null,
-    user: null,
-    isLoading: true,
-    signOut: async () => { },
+  token: null,
+  user: null,
+  isLoading: true,
+  signIn: () => {},
+  signOut: () => {},
 });
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
-    const [session, setSession] = useState<Session | null>(null);
-    const [user, setUser] = useState<User | null>(null);
-    const [isLoading, setIsLoading] = useState(true);
+  const [token, setToken] = useState<string | null>(null);
+  const [user, setUser] = useState<User | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
 
-    useEffect(() => {
-        let mounted = true;
+  useEffect(() => {
+    const storedToken = localStorage.getItem("token");
+    const storedUser = localStorage.getItem("user");
 
-        supabase.auth.getSession().then(({ data }) => {
-            if (!mounted) return;
-            setSession(data.session ?? null);
-            setUser(data.session?.user ?? null);
-            setIsLoading(false);
-        });
+    if (storedToken && storedUser) {
+      try {
+        setToken(storedToken);
+        setUser(JSON.parse(storedUser));
+      } catch (e) {
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
+      }
+    }
+    setIsLoading(false);
+  }, []);
 
-        const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-            setSession(nextSession ?? null);
-            setUser(nextSession?.user ?? null);
-            setIsLoading(false);
-        });
+  const signIn = (newToken: string, newUser: User) => {
+    localStorage.setItem("token", newToken);
+    localStorage.setItem("user", JSON.stringify(newUser));
+    setToken(newToken);
+    setUser(newUser);
+  };
 
-        return () => {
-            mounted = false;
-            subscription.subscription.unsubscribe();
-        };
-    }, []);
+  const signOut = () => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("user");
+    setToken(null);
+    setUser(null);
+  };
 
-    const signOut = async () => {
-        await supabase.auth.signOut();
-    };
-
-    return (
-        <AuthContext.Provider value={{ session, user, isLoading, signOut }}>
-            {children}
-        </AuthContext.Provider>
-    );
+  return (
+    <AuthContext.Provider value={{ token, user, isLoading, signIn, signOut }}>
+      {children}
+    </AuthContext.Provider>
+  );
 };
 
 export const useAuth = () => useContext(AuthContext);
 
 export const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
-    const { user, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
 
-    if (isLoading) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
-                Loading...
-            </div>
-        );
-    }
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Loading...
+      </div>
+    );
+  }
 
-    if (!user) return <Navigate to="/login" replace />;
-    return <>{children}</>;
+  if (!user) return <Navigate to="/login" replace />;
+  return <>{children}</>;
 };
 
 export const PublicRoute = ({ children }: { children: React.ReactNode }) => {
-    const { user, isLoading } = useAuth();
+  const { user, isLoading } = useAuth();
 
-    if (isLoading) {
-        return (
-            <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
-                Loading...
-            </div>
-        );
-    }
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Loading...
+      </div>
+    );
+  }
 
-    if (user) return <Navigate to="/dashboard" replace />;
-    return <>{children}</>;
+  if (user) return <Navigate to="/dashboard" replace />;
+  return <>{children}</>;
 };

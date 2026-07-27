@@ -1,14 +1,10 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAuthContext, parseNumber, supabase } from "../_lib/auth.js";
-
-function isSchemaMismatch(message: string): boolean {
-  const m = String(message || "").toLowerCase();
-  return m.includes("does not exist") || m.includes("could not find") || m.includes("schema cache");
-}
+import { getAuthContext, parseNumber } from "../_lib/auth.js";
+import { MenuItem } from "../_lib/models.js";
 
 function mapMenuRow(row: any) {
   return {
-    id: Number(row.id),
+    id: Number(row.id || String(row._id).replace(/\D/g, '').slice(-8)),
     name: String(row.item_name),
     category: String(row.category || "General"),
     price: parseNumber(row.selling_price, 0),
@@ -21,16 +17,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { restaurantId } = await getAuthContext(req);
 
     if (req.method === "GET") {
-      const { data, error } = await supabase
-        .from("menu_items")
-        .select("id,item_name,category,selling_price,food_cost")
-        .eq("restaurant_id", restaurantId)
-        .order("item_name", { ascending: true });
-
-      if (error) {
-        if (isSchemaMismatch(error.message)) return res.status(200).json([]);
-        return res.status(500).json({ error: error.message });
-      }
+      const data = await MenuItem.find({ restaurant_id: restaurantId }).sort({ item_name: 1 }).lean();
       return res.status(200).json((data || []).map(mapMenuRow));
     }
 
@@ -39,8 +26,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const items = Array.isArray(payload) ? payload : [payload];
 
       const rows = items
-        .map((item: Record<string, unknown>) => ({
+        .map((item: any) => ({
           restaurant_id: restaurantId,
+          id: Math.floor(Math.random() * 2000000000),
           item_name: String(item.name || item.item_name || "").trim(),
           category: String(item.category || "General").trim(),
           selling_price: parseNumber(item.price ?? item.selling_price, 0),
@@ -50,17 +38,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       if (rows.length === 0) return res.status(400).json({ error: "No valid menu items provided" });
 
-      const { data, error } = await supabase
-        .from("menu_items")
-        .insert(rows)
-        .select("id,item_name,category,selling_price,food_cost");
-
-      if (error) {
-        if (isSchemaMismatch(error.message)) {
-          return res.status(503).json({ error: "Database schema mismatch. Run supabase_schema.sql." });
-        }
-        return res.status(500).json({ error: error.message });
-      }
+      const data = await MenuItem.insertMany(rows);
       return res.status(200).json((data || []).map(mapMenuRow));
     }
 
@@ -74,20 +52,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (updates.price !== undefined || updates.selling_price !== undefined) patch.selling_price = parseNumber(updates.price ?? updates.selling_price, 0);
       if (updates.cost !== undefined || updates.food_cost !== undefined) patch.food_cost = parseNumber(updates.cost ?? updates.food_cost, 0);
 
-      const { data, error } = await supabase
-        .from("menu_items")
-        .update(patch)
-        .eq("restaurant_id", restaurantId)
-        .eq("id", id)
-        .select("id,item_name,category,selling_price,food_cost")
-        .single();
+      const data = await MenuItem.findOneAndUpdate(
+        { restaurant_id: restaurantId, id: Number(id) },
+        { $set: patch },
+        { new: true }
+      ).lean();
 
-      if (error) {
-        if (isSchemaMismatch(error.message)) {
-          return res.status(503).json({ error: "Database schema mismatch. Run supabase_schema.sql." });
-        }
-        return res.status(500).json({ error: error.message });
+      if (!data) {
+        // Fallback for items added before ID was introduced
+        const dataById = await MenuItem.findOneAndUpdate(
+          { restaurant_id: restaurantId, _id: id },
+          { $set: patch },
+          { new: true }
+        ).lean();
+        if (!dataById) return res.status(404).json({ error: "Menu item not found" });
+        return res.status(200).json(mapMenuRow(dataById));
       }
+
       return res.status(200).json(mapMenuRow(data));
     }
 
@@ -95,18 +76,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const id = req.query.id || req.body?.id;
       if (!id) return res.status(400).json({ error: "Missing id" });
 
-      const { error } = await supabase
-        .from("menu_items")
-        .delete()
-        .eq("restaurant_id", restaurantId)
-        .eq("id", id);
-
-      if (error) {
-        if (isSchemaMismatch(error.message)) {
-          return res.status(503).json({ error: "Database schema mismatch. Run supabase_schema.sql." });
-        }
-        return res.status(500).json({ error: error.message });
+      const data = await MenuItem.findOneAndDelete({ restaurant_id: restaurantId, id: Number(id) });
+      if (!data) {
+        const dataById = await MenuItem.findOneAndDelete({ restaurant_id: restaurantId, _id: id });
+        if (!dataById) return res.status(404).json({ error: "Menu item not found" });
       }
+      
       return res.status(200).json({ success: true });
     }
 

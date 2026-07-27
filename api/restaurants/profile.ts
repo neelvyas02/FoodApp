@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { getAuthContext, supabase } from "../_lib/auth.js";
+import { getAuthContext } from "../_lib/auth.js";
+import { Restaurant } from "../_lib/models.js";
 
 function safeBoolean(value: unknown, fallback = false): boolean {
   if (typeof value === "boolean") return value;
@@ -12,42 +13,9 @@ function safeNumber(value: unknown, fallback = 0): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function extractMissingColumn(errorMessage: string): string | null {
-  const schemaCacheMatch = errorMessage.match(/Could not find the '([^']+)' column/i);
-  if (schemaCacheMatch?.[1]) return schemaCacheMatch[1];
-
-  const doesNotExistMatch = errorMessage.match(/column\s+"?([a-zA-Z0-9_]+)"?\s+does not exist/i);
-  if (doesNotExistMatch?.[1]) return doesNotExistMatch[1];
-
-  return null;
-}
-
-async function updateRestaurantWithFallback(restaurantId: string, patch: Record<string, unknown>) {
-  const mutablePatch: Record<string, unknown> = { ...patch };
-
-  while (true) {
-    const { data, error } = await supabase
-      .from("restaurants")
-      .update(mutablePatch)
-      .eq("id", restaurantId)
-      .select("*")
-      .single();
-
-    if (!error) return data;
-
-    const missingColumn = extractMissingColumn(error.message || "");
-    if (missingColumn && Object.prototype.hasOwnProperty.call(mutablePatch, missingColumn)) {
-      delete mutablePatch[missingColumn];
-      continue;
-    }
-
-    throw new Error(error.message);
-  }
-}
-
 function mapProfile(data: any) {
   return {
-    id: String(data?.id || ""),
+    id: String(data?._id || ""),
     name: data?.name || "",
     location: data?.location || "",
     cuisine: data?.cuisine || "",
@@ -74,13 +42,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const { userId, restaurantId } = await getAuthContext(req);
 
     if (req.method === "GET") {
-      const { data, error } = await supabase
-        .from("restaurants")
-        .select("*")
-        .eq("id", restaurantId)
-        .single();
+      const data = await Restaurant.findById(restaurantId).lean();
 
-      if (error) return res.status(500).json({ error: error.message });
+      if (!data) return res.status(404).json({ error: "Restaurant not found" });
       return res.status(200).json(mapProfile(data));
     }
 
@@ -107,7 +71,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         pos_sync_interval_minutes: posConfig.syncIntervalMinutes ?? posConfig.sync_interval_minutes ?? 5,
       };
 
-      const updated = await updateRestaurantWithFallback(restaurantId, patch);
+      const updated = await Restaurant.findByIdAndUpdate(restaurantId, patch, { new: true }).lean();
+      if (!updated) return res.status(404).json({ error: "Restaurant not found" });
+      
       return res.status(200).json(mapProfile(updated));
     }
 
